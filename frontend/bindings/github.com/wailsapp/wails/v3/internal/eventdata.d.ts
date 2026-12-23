@@ -15,6 +15,8 @@ declare module "@wailsio/runtime" {
             "config:changed": config$0.ConfigData;
             "game:changed": number;
             "patch:changed": number;
+            "play:changed": number;
+            "save:changed": number;
         }
     }
 }

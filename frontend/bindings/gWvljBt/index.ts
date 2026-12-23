@@ -3,27 +3,42 @@
 
 import * as ConfigService from "./configservice.js";
 import * as GameService from "./gameservice.js";
+import * as KungalService from "./kungalservice.js";
 import * as MetaService from "./metaservice.js";
 import * as PatchService from "./patchservice.js";
+import * as PlayService from "./playservice.js";
+import * as SaveService from "./saveservice.js";
 import * as ScanService from "./scanservice.js";
 import * as TouchGalService from "./touchgalservice.js";
 export {
     ConfigService,
     GameService,
+    KungalService,
     MetaService,
     PatchService,
+    PlayService,
+    SaveService,
     ScanService,
     TouchGalService
 };
 
 export type {
+    BackupResult,
+    ContinueGame,
     CountItem,
     DetectResult,
     GameFilter,
     GameInput,
+    KungalDownload,
+    KungalDownloadLink,
+    KungalResource,
+    KungalResourcePage,
+    KungalWork,
+    KungalWorkPage,
     MetaDraft,
     PatchInput,
     PatchRow,
+    SaveCandidate,
     ScanImportInput,
     ScanImportResult,
     SearchHit,
@@ -31,6 +46,7 @@ export type {
     TimelinePoint,
     TouchGalHit,
     TouchGalLink,
+    TouchGalPage,
     TouchGalResource,
     UninstallResult
 } from "./models.js";

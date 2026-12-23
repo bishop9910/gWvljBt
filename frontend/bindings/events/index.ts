@@ -23,3 +23,13 @@ export const GameChanged = "game:changed";
  */
 export const PatchChanged = "patch:changed";
 
+/**
+ * Name of the custom event "play:changed".
+ */
+export const PlayChanged = "play:changed";
+
+/**
+ * Name of the custom event "save:changed".
+ */
+export const SaveChanged = "save:changed";
+

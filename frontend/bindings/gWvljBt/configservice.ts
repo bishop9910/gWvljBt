@@ -68,6 +68,13 @@ export function PickWallpaper(): $CancellablePromise<string> {
 }
 
 /**
+ * Quit shares the tray's running-session confirmation.
+ */
+export function Quit(): $CancellablePromise<void> {
+    return $Call.ByID(3120298684);
+}
+
+/**
  * Reset 恢复出厂设置。
  */
 export function Reset(): $CancellablePromise<void> {

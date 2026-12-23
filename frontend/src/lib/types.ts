@@ -107,6 +107,7 @@ export interface Game {
   source: string;
   notes: string;
   lastPlayedAt: string | null;
+  resumeNote: string;
   patches: Patch[] | null;
 }
 
@@ -134,6 +135,19 @@ export interface GameInput {
   source: string;
   notes: string;
 }
+
+export interface SaveLocation { id: number; gameId: number; path: string }
+export interface SaveCandidate { path: string; reason: string }
+export interface SaveBackup {
+  id: number; gameId: number; createdAt: string; label: string;
+  automatic: boolean; pinned: boolean; size: number; fileCount: number;
+}
+export interface BackupResult { backup: SaveBackup | null; unchanged: boolean }
+export interface PlaySession {
+  id: number; gameId: number; startedAt: string; lastSeenAt: string; endedAt: string | null;
+  seconds: number; status: "running" | "completed" | "interrupted"; note: string; backupError: string;
+}
+export interface ContinueGame { game: Game; session: PlaySession | null; lastBackup: SaveBackup | null }
 
 export interface GameFilter {
   query: string;
@@ -281,7 +295,13 @@ export const DEFAULT_CONFIG: ConfigData = {
   vndbToken: "",
   bangumiToken: "",
   twoDFanUrl: "https://www.2dfan.com/",
-} as ConfigData;
+  touchgalUrl: "https://www.touchgal.pro/",
+  touchgalCookie: "",
+  touchgalToken: "",
+  touchgalIncludeNsfw: false,
+  kungalUrl: "https://www.kungal.com/",
+  kungalIncludeNsfw: false,
+};
 
 export function statusMeta(status?: string | null): StatusMeta {
   return STATUS_META[(status ?? "unplayed") as PlayStatus] ?? STATUS_META.unplayed;

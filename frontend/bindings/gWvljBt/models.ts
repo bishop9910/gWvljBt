@@ -5,6 +5,17 @@
 // @ts-ignore: Unused imports
 import * as data$0 from "./data/models.js";
 
+export interface BackupResult {
+    "backup": data$0.SaveBackup | null;
+    "unchanged": boolean;
+}
+
+export interface ContinueGame {
+    "game": data$0.Game;
+    "session": data$0.PlaySession | null;
+    "lastBackup": data$0.SaveBackup | null;
+}
+
 /**
  * CountItem 是"某维度 + 数量"，统计页和筛选下拉都用它。
  */
@@ -70,6 +81,59 @@ export interface GameInput {
     "notes": string;
 }
 
+export interface KungalDownload {
+    "links": KungalDownloadLink[] | null;
+    "extractionCode": string;
+    "archivePassword": string;
+}
+
+export interface KungalDownloadLink {
+    "url": string;
+    "expired": boolean;
+}
+
+export interface KungalResource {
+    "id": string;
+    "name": string;
+    "kind": string;
+    "languages": string[] | null;
+    "platforms": string[] | null;
+    "runtimes": string[] | null;
+    "providers": string[] | null;
+    "size": string;
+    "note": string;
+    "state": string;
+    "updatedAt": string;
+    "pageUrl": string;
+}
+
+export interface KungalResourcePage {
+    "items": KungalResource[] | null;
+    "total": number;
+    "page": number;
+    "limit": number;
+}
+
+export interface KungalWork {
+    "id": string;
+    "name": string;
+    "originalName": string;
+    "cover": string;
+    "developer": string;
+    "releaseDate": string;
+    "rating": number;
+    "languages": string[] | null;
+    "platforms": string[] | null;
+    "pageUrl": string;
+}
+
+export interface KungalWorkPage {
+    "items": KungalWork[] | null;
+    "total": number;
+    "page": number;
+    "limit": number;
+}
+
 /**
  * MetaDraft 是准备写进数据库的一整套元数据。
  */
@@ -116,6 +180,11 @@ export interface PatchRow {
     "patch": data$0.Patch;
     "gameTitle": string;
     "gamePoster": string;
+}
+
+export interface SaveCandidate {
+    "path": string;
+    "reason": string;
 }
 
 /**
@@ -214,9 +283,6 @@ export interface TimelinePoint {
     "cleared": number;
 }
 
-/**
- * TouchGalHit 是搜索结果里的一条作品。
- */
 export interface TouchGalHit {
     "id": number;
     "uniqueId": string;
@@ -229,20 +295,22 @@ export interface TouchGalHit {
     "pageUrl": string;
 }
 
-/**
- * TouchGalLink 是一条网盘链接。
- */
 export interface TouchGalLink {
     "storage": string;
     "size": string;
     "url": string;
     "code": string;
     "password": string;
+    "notice": string;
 }
 
-/**
- * TouchGalResource 是某部作品下的一个资源（补丁/本体/MOD）。
- */
+export interface TouchGalPage {
+    "items": TouchGalHit[] | null;
+    "total": number;
+    "page": number;
+    "limit": number;
+}
+
 export interface TouchGalResource {
     "id": number;
     "name": string;
@@ -251,6 +319,8 @@ export interface TouchGalResource {
     "language": string;
     "note": string;
     "platform": string;
+    "createdAt": string;
+    "pageUrl": string;
     "links": TouchGalLink[] | null;
 }
 

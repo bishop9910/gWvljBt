@@ -157,7 +157,7 @@ function mergeDraft(draft: MetaDraft): void {
   assign("source", draft.source);
   if (draft.bangumiId > 0) form.bangumiId = draft.bangumiId;
   if (draft.rating > 0) form.rating = Math.min(10, Math.round(draft.rating * 10) / 10);
-  if (draft.lengthMinutes > 0) form.playtime = draft.lengthMinutes;
+  // 站点的预计通关时长不是玩家实际游玩时间。
 }
 
 /* -------------------------------- 图片 -------------------------------- */

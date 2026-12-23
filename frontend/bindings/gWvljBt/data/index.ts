@@ -8,6 +8,9 @@ export type {
     Game,
     Patch,
     PatchFile,
+    PlaySession,
+    SaveBackup,
+    SaveLocation,
     ScanCandidate,
     ScanMeta,
     ScanResult

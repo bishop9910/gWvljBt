@@ -5,8 +5,9 @@
  * 生成的 bindings 换生成路径时也只改这一个文件。
  */
 import { Events } from "@wailsio/runtime";
-import { ConfigService, GameService, MetaService, PatchService, ScanService, TouchGalService } from "../../bindings/gWvljBt";
-import type { ScanImportInput, ScanImportResult, TouchGalHit, TouchGalResource } from "../../bindings/gWvljBt/models";
+import { ConfigService, GameService, MetaService, PatchService, ScanService, TouchGalService, KungalService, SaveService, PlayService } from "../../bindings/gWvljBt";
+import type { SaveLocation, SaveCandidate, SaveBackup, BackupResult, PlaySession, ContinueGame } from "./types";
+import type { ScanImportInput, ScanImportResult, TouchGalHit, TouchGalPage, TouchGalResource, KungalWorkPage, KungalResourcePage, KungalDownload } from "../../bindings/gWvljBt/models";
 import type { ConfigData } from "../../bindings/gWvljBt/config/models";
 import type { ScanMeta, ScanResult } from "../../bindings/gWvljBt/data/models";
 import type {
@@ -36,7 +37,33 @@ async function call<T>(p: PromiseLike<unknown> | unknown): Promise<T> {
 const arg = (value: unknown) => value as any;
 
 export const api = {
+  kungal: {
+    ping: () => call<string>(KungalService.Ping()),
+    search: (query: string, page: number, includeNSFW: boolean) => call<KungalWorkPage>(KungalService.Search(query, page, includeNSFW)),
+    resources: (workId: string, page: number) => call<KungalResourcePage>(KungalService.Resources(workId, page)),
+    download: (resourceId: string) => call<KungalDownload>(KungalService.Download(resourceId)),
+  },
+  saves: {
+    locations: (gameId: number) => call<SaveLocation[]>(SaveService.Locations(gameId)),
+    candidates: (gameId: number) => call<SaveCandidate[]>(SaveService.Candidates(gameId)),
+    addLocation: (gameId: number, path: string) => call<SaveLocation>(SaveService.AddLocation(gameId, path)),
+    removeLocation: (gameId: number, id: number) => call<void>(SaveService.RemoveLocation(gameId, id)),
+    pickLocation: () => call<string>(SaveService.PickLocation()),
+    list: (gameId: number) => call<SaveBackup[]>(SaveService.Backups(gameId)),
+    backup: (gameId: number, label: string) => call<BackupResult>(SaveService.Backup(gameId, label)),
+    restore: (gameId: number, id: number) => call<void>(SaveService.Restore(gameId, id)),
+    pin: (gameId: number, id: number, pinned: boolean) => call<void>(SaveService.Pin(gameId, id, pinned)),
+    remove: (gameId: number, id: number) => call<void>(SaveService.DeleteBackup(gameId, id)),
+  },
+  play: {
+    continueGames: () => call<ContinueGame[]>(PlayService.ContinueGames()),
+    sessions: (gameId: number) => call<PlaySession[]>(PlayService.Sessions(gameId)),
+    updateSession: (gameId: number, id: number, minutes: number, note: string) => call<void>(PlayService.UpdateSession(gameId, id, minutes, note)),
+    deleteSession: (gameId: number, id: number) => call<void>(PlayService.DeleteSession(gameId, id)),
+    setResumeNote: (gameId: number, note: string) => call<void>(PlayService.SetResumeNote(gameId, note)),
+  },
   config: {
+    quit: () => call<void>(ConfigService.Quit()),
     get: () => call<ConfigData>(ConfigService.Get()),
     change: (key: keyof ConfigData | string, value: unknown) =>
       call<void>(ConfigService.Change(key as string, arg(value))),
@@ -106,8 +133,9 @@ export const api = {
     import: (items: ScanImportInput[]) => call<ScanImportResult>(ScanService.Import(items)),
   },
 
-  // TouchGal 的接口全在 Cloudflare 后面，能不能用取决于设置里那段 Cookie。
+  // TouchGal 先尝试公开接口；遇验证时由界面提供浏览器搜索入口。
   touchgal: {
+    searchPage: (query: string, page: number) => call<TouchGalPage>(TouchGalService.SearchPage(query, page)),
     ping: () => call<string>(TouchGalService.Ping()),
     search: (query: string, limit: number) =>
       call<TouchGalHit[] | null>(TouchGalService.Search(query, limit)),
@@ -133,6 +161,13 @@ export function onGamesChanged(handler: (id: number) => void): () => void {
 
 export function onPatchesChanged(handler: (gameId: number) => void): () => void {
   return Events.On("patch:changed", (payload) => handler(Number(eventData<number>(payload) ?? 0)));
+}
+
+export function onPlayChanged(handler: (gameId: number) => void): () => void {
+  return Events.On("play:changed", (payload) => handler(Number(eventData<number>(payload) ?? 0)));
+}
+export function onSavesChanged(handler: (gameId: number) => void): () => void {
+  return Events.On("save:changed", (payload) => handler(Number(eventData<number>(payload) ?? 0)));
 }
 
 /** 统一把后端抛出来的错误转成可读文本。 */

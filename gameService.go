@@ -21,6 +21,7 @@ import (
 type GameService struct {
 	store *data.Store
 	media *data.MediaStore
+	play  *PlayService
 }
 
 func NewGameService(store *data.Store, media *data.MediaStore) *GameService {
@@ -243,11 +244,19 @@ func (s *GameService) Create(in GameInput) (data.Game, error) {
 
 // Update 覆盖式更新。只改表单提交的字段，不改 ID / 时间戳。
 func (s *GameService) Update(id uint, in GameInput) (data.Game, error) {
+	if s.play != nil {
+		s.play.saves.mu.Lock()
+		defer s.play.saves.mu.Unlock()
+	}
 	var g data.Game
 	if err := s.store.DB.First(&g, id).Error; err != nil {
 		return g, fmt.Errorf("游戏不存在: %d", id)
 	}
 
+	running := s.play != nil && s.play.isRunning(id)
+	if running && (strings.TrimSpace(in.FolderPath) != g.FolderPath || strings.TrimSpace(in.ExePath) != g.ExePath) {
+		return g, fmt.Errorf("游戏运行期间不能更改安装目录或启动程序")
+	}
 	created := g.CreatedAt
 	if err := applyInput(&g, in, s.media); err != nil {
 		return g, err
@@ -258,7 +267,11 @@ func (s *GameService) Update(id uint, in GameInput) (data.Game, error) {
 	g.ID = id
 	g.CreatedAt = created
 
-	if err := s.store.DB.Save(&g).Error; err != nil {
+	omit := []string{"ResumeNote", "LastPlayedAt"}
+	if running {
+		omit = append(omit, "Playtime")
+	}
+	if err := s.store.DB.Omit(omit...).Save(&g).Error; err != nil {
 		return g, fmt.Errorf("保存游戏失败: %w", err)
 	}
 	s.emitChanged(id)
@@ -270,6 +283,13 @@ func (s *GameService) Update(id uint, in GameInput) (data.Game, error) {
 //
 // 只删数据库记录，绝不碰用户的游戏文件 —— 这是所有删除操作的原则。
 func (s *GameService) Delete(id uint) error {
+	if s.play != nil {
+		s.play.saves.mu.Lock()
+		defer s.play.saves.mu.Unlock()
+	}
+	if s.play != nil && s.play.isRunning(id) {
+		return fmt.Errorf("游戏正在运行，请先退出游戏")
+	}
 	err := s.store.DB.Transaction(func(tx *gorm.DB) error {
 		var patchIDs []uint
 		if err := tx.Model(&data.Patch{}).Where("game_id = ?", id).Pluck("id", &patchIDs).Error; err != nil {
@@ -286,6 +306,13 @@ func (s *GameService) Delete(id uint) error {
 		if err := tx.Where("game_id = ?", id).Delete(&data.Snapshot{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("game_id = ?", id).Delete(&data.PlaySession{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("game_id = ?", id).Delete(&data.SaveLocation{}).Error; err != nil {
+			return err
+		}
+		// 存档备份保留在数据目录，不随作品记录删除。
 		return tx.Delete(&data.Game{}, id).Error
 	})
 	if err != nil {
@@ -311,9 +338,6 @@ func (s *GameService) SetStatus(id uint, status string) error {
 		return fmt.Errorf("未知游玩状态: %s", status)
 	}
 	updates := map[string]any{"play_status": status}
-	if status == data.StatusPlaying {
-		updates["last_played_at"] = time.Now()
-	}
 	if err := s.store.DB.Model(&data.Game{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return fmt.Errorf("更新状态失败: %w", err)
 	}
@@ -466,6 +490,9 @@ func normalizeList(s string) string {
 // 优先用用户指定的 ExePath；没指定就在目录里找可执行文件，只有一个就用它，
 // 有多个就报错让用户自己选 —— 猜错了启动别的东西更烦。
 func (s *GameService) Launch(id uint) error {
+	if s.play != nil {
+		return s.play.launch(id)
+	}
 	var g data.Game
 	if err := s.store.DB.First(&g, id).Error; err != nil {
 		return fmt.Errorf("游戏不存在: %d", id)

@@ -16,6 +16,7 @@ import (
 type ConfigService struct {
 	cfg   *config.Config
 	media *data.MediaStore
+	quit  func()
 }
 
 func NewConfigService(cfg *config.Config, media *data.MediaStore) *ConfigService {
@@ -25,6 +26,13 @@ func NewConfigService(cfg *config.Config, media *data.MediaStore) *ConfigService
 // Get 读取完整配置。
 func (s *ConfigService) Get() config.ConfigData {
 	return s.cfg.Get()
+}
+
+// Quit shares the tray's running-session confirmation.
+func (s *ConfigService) Quit() {
+	if s.quit != nil {
+		s.quit()
+	}
 }
 
 // Change 按 key 改单个配置项，改完广播 config:changed。

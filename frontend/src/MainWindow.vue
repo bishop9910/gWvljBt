@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
-import { NButton, NIcon, NInput, NTooltip } from "naive-ui";
+import { NButton, NIcon, NInput, NTooltip, useMessage } from "naive-ui";
 import type { Component } from "vue";
 import {
   AddOutline,
@@ -14,6 +14,7 @@ import {
   ScanOutline,
   SearchOutline,
   SettingsOutline,
+  PowerOutline,
 } from "@vicons/ionicons5";
 // 三个抽屉/弹窗只在真正打开时才需要，做成异步组件，主 chunk 里就不带它们了。
 const GameEditor = defineAsyncComponent(() => import("./components/GameEditor.vue"));
@@ -22,6 +23,10 @@ const ScanDialog = defineAsyncComponent(() => import("./components/ScanDialog.vu
 const TouchgalDialog = defineAsyncComponent(() => import("./components/TouchgalDialog.vue"));
 import { libraryStore, loadGames } from "./state/library";
 import { openGameEditor, openScan, openTouchgal, uiStore } from "./state/ui";
+import { api, errorText } from "./lib/api";
+
+const message = useMessage();
+function quit() { void api.config.quit().catch((err) => message.error(errorText(err))); }
 
 const route = useRoute();
 const router = useRouter();
@@ -147,6 +152,9 @@ onUnmounted(() => {
       </nav>
 
       <div class="rail__foot">
+        <button class="rail__collapse" type="button" title="退出管理器" aria-label="退出管理器" @click="quit">
+          <n-icon :size="15" :component="PowerOutline" />
+        </button>
         <div class="clock" :title="today">
           <span class="clock__time">{{ clock }}</span>
           <span v-if="!uiStore.railCollapsed" class="clock__date">{{ today }}</span>

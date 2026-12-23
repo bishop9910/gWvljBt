@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 )
+
+const DefaultTouchgalURL = "https://www.touchgal.pro/"
+const DefaultKungalURL = "https://www.kungal.com/"
 
 // ConfigData 是 config.json 的全部内容。
 //
@@ -45,10 +49,13 @@ type ConfigData struct {
 	TwoDFanURL string `json:"twoDFanUrl"`
 	// TouchgalURL 是 TouchGal 站点根地址，换镜像站时改这里。
 	TouchgalURL string `json:"touchgalUrl"`
-	// TouchgalCookie 是整段 Cookie（至少要有 cf_clearance），用来过 Cloudflare。
+	// TouchgalCookie 是可选的现有站点会话，不保证能通过浏览器验证。
 	TouchgalCookie string `json:"touchgalCookie"`
 	// TouchgalToken 是登录令牌（kun-galgame-patch-moe-token），不登录留空即可。
-	TouchgalToken string `json:"touchgalToken"`
+	TouchgalToken       string `json:"touchgalToken"`
+	TouchgalIncludeNSFW bool   `json:"touchgalIncludeNsfw"`
+	KungalURL           string `json:"kungalUrl"`
+	KungalIncludeNSFW   bool   `json:"kungalIncludeNsfw"`
 }
 
 // Presets 是出厂提供的整套外观。前端 src/lib/theme.ts 里有一份同构的定义，
@@ -73,9 +80,10 @@ func DefaultConfig() ConfigData {
 		VNDBToken:      "",
 		BangumiToken:   "",
 		TwoDFanURL:     "https://www.2dfan.com/",
-		TouchgalURL:    "https://www.touchgal.ink/",
+		TouchgalURL:    DefaultTouchgalURL,
 		TouchgalCookie: "",
 		TouchgalToken:  "",
+		KungalURL:      DefaultKungalURL,
 	}
 }
 
@@ -124,7 +132,11 @@ func (c *Config) Init() error {
 		return fmt.Errorf("解析配置文件失败 %s: %w", path, err)
 	}
 	// 校验一遍，避免用户手改出非法值把界面搞坏。
+	before := c.data
 	c.data = sanitize(c.data)
+	if c.data != before {
+		return c.Save()
+	}
 	return nil
 }
 
@@ -271,14 +283,24 @@ func sanitize(d ConfigData) ConfigData {
 	if strings.TrimSpace(d.TwoDFanURL) == "" {
 		d.TwoDFanURL = "https://www.2dfan.com/"
 	}
-	d.TouchgalURL = normalizeBaseURL(d.TouchgalURL, "https://www.touchgal.ink/")
+	previousTouchgalURL := normalizeBaseURL(d.TouchgalURL, DefaultTouchgalURL)
+	if old, err := url.Parse(previousTouchgalURL); err == nil &&
+		(strings.EqualFold(old.Hostname(), "www.touchgal.ink") || strings.EqualFold(old.Hostname(), "touchgal.ink")) && old.Path == "/" {
+		d.TouchgalURL = DefaultTouchgalURL
+		// Clearance and sessions belong to the previous host; never forward them
+		// automatically to another domain during migration.
+		d.TouchgalCookie = ""
+		d.TouchgalToken = ""
+	}
+	d.TouchgalURL = normalizeBaseURL(d.TouchgalURL, DefaultTouchgalURL)
+	d.KungalURL = normalizeBaseURL(d.KungalURL, DefaultKungalURL)
 	d.TouchgalCookie = strings.TrimSpace(d.TouchgalCookie)
 	d.TouchgalToken = strings.TrimSpace(d.TouchgalToken)
 	return d
 }
 
-// normalizeBaseURL 只补协议和结尾的斜杠，不做 URL 校验 —— 用户可能填的是
-// 自建镜像站，多拦一道只会让人摸不着头脑。
+// Resource providers accept an HTTP(S) site origin, including a self-hosted
+// mirror. Reject credentials, query strings and non-web protocols.
 func normalizeBaseURL(value, fallback string) string {
 	s := strings.TrimSpace(value)
 	if s == "" {
@@ -287,10 +309,12 @@ func normalizeBaseURL(value, fallback string) string {
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
-	if !strings.HasSuffix(s, "/") {
-		s += "/"
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fallback
 	}
-	return s
+	u.Path = "/"
+	return u.String()
 }
 
 func clampInt(v, min, max int) int {

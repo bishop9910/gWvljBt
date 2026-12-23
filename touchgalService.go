@@ -1,13 +1,10 @@
 package main
 
-// TouchGal 的资源检索。
-//
-// 站点整个挂在 Cloudflare 后面，普通 HTTP 客户端拿到的只会是挑战页，所以这里
-// 完全依赖用户从浏览器里复制来的 Cookie（cf_clearance 是核心，登录令牌可选）。
-// 请求头也照着站点前端的习惯带上 x-requested-with 与 referer，否则一样会被挡。
-
+// TouchGal adapter for kun-touchgal-next. Search is a read-only POST; resource
+// GET includes external share links. Managed files must be obtained on the site.
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,13 +18,11 @@ import (
 	"gWvljBt/config"
 )
 
-const (
-	touchgalUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	// 站点没写缓存，20 秒足够；真被 Cloudflare 卡住时早点报错比一直转圈好。
-	touchgalTimeout = 20 * time.Second
-)
+const touchgalUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+const touchgalTimeout = 20 * time.Second
+const touchgalMaxResponse = 8 << 20
+const touchgalNSFWCookie = "kun-patch-setting-store|state|data|kunNsfwEnable"
 
-// TouchGalHit 是搜索结果里的一条作品。
 type TouchGalHit struct {
 	ID       int     `json:"id"`
 	UniqueID string  `json:"uniqueId"`
@@ -40,88 +35,86 @@ type TouchGalHit struct {
 	PageURL  string  `json:"pageUrl"`
 }
 
-// TouchGalLink 是一条网盘链接。
+type TouchGalPage struct {
+	Items []TouchGalHit `json:"items"`
+	Total int           `json:"total"`
+	Page  int           `json:"page"`
+	Limit int           `json:"limit"`
+}
+
 type TouchGalLink struct {
 	Storage  string `json:"storage"`
 	Size     string `json:"size"`
 	URL      string `json:"url"`
 	Code     string `json:"code"`
 	Password string `json:"password"`
+	Notice   string `json:"notice"`
 }
 
-// TouchGalResource 是某部作品下的一个资源（补丁/本体/MOD）。
 type TouchGalResource struct {
-	ID       int            `json:"id"`
-	Name     string         `json:"name"`
-	Section  string         `json:"section"`
-	Type     string         `json:"type"`
-	Language string         `json:"language"`
-	Note     string         `json:"note"`
-	Platform string         `json:"platform"`
-	Links    []TouchGalLink `json:"links"`
+	ID        int            `json:"id"`
+	Name      string         `json:"name"`
+	Section   string         `json:"section"`
+	Type      string         `json:"type"`
+	Language  string         `json:"language"`
+	Note      string         `json:"note"`
+	Platform  string         `json:"platform"`
+	CreatedAt string         `json:"createdAt"`
+	PageURL   string         `json:"pageUrl"`
+	Links     []TouchGalLink `json:"links"`
 }
 
-// TouchGalService 负责和 TouchGal 通信。
 type TouchGalService struct {
 	cfg    *config.Config
 	client *http.Client
 }
 
 func NewTouchGalService(cfg *config.Config) *TouchGalService {
-	return &TouchGalService{
-		cfg:    cfg,
-		client: &http.Client{Timeout: touchgalTimeout},
-	}
+	return &TouchGalService{cfg: cfg, client: &http.Client{Timeout: touchgalTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-// Ping 用 /api/home/random 探一下 Cookie 还能不能用。
+// Ping performs only a public read and never increments download counters.
 func (s *TouchGalService) Ping() (string, error) {
-	var payload struct {
+	var result struct {
 		UniqueID string `json:"uniqueId"`
 	}
-	if err := s.getJSON("api/home/random", &payload); err != nil {
+	if err := s.do("api/home/random", http.MethodGet, nil, &result, s.cfg.Get()); err != nil {
 		return "", err
 	}
-	if payload.UniqueID == "" {
-		return "", fmt.Errorf("接口有响应但没返回内容，站点结构可能变了")
+	if strings.TrimSpace(result.UniqueID) == "" {
+		return "", fmt.Errorf("TouchGal 测试接口没有返回作品，站点可能已改版")
 	}
-	return "连接正常，示例作品：" + payload.UniqueID, nil
+	return "TouchGal 连接正常（当前会话可见的公开内容）", nil
 }
 
-// Search 按标题搜作品。limit 为 0 时用 12。
+// Search remains compatible with existing callers. New UI uses SearchPage.
 func (s *TouchGalService) Search(query string, limit int) ([]TouchGalHit, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return nil, fmt.Errorf("先填一个要搜的标题")
-	}
-	if limit <= 0 || limit > 30 {
+	if limit <= 0 || limit > 24 {
 		limit = 12
 	}
+	result, err := s.search(query, 1, limit, s.cfg.Get())
+	return result.Items, err
+}
+func (s *TouchGalService) SearchPage(query string, page int) (TouchGalPage, error) {
+	return s.search(query, page, 12, s.cfg.Get())
+}
 
-	// queryString 是一个被字符串化的数组，这是站点自己的约定。
-	conds, err := json.Marshal([]map[string]string{{"type": "keyword", "name": q}})
-	if err != nil {
-		return nil, err
+func (s *TouchGalService) search(query string, page, limit int, cfg config.ConfigData) (TouchGalPage, error) {
+	result := TouchGalPage{Items: []TouchGalHit{}, Page: page, Limit: limit}
+	q := strings.TrimSpace(query)
+	if q == "" || len([]rune(q)) > 107 {
+		return result, fmt.Errorf("作品标题应为 1～107 个字")
 	}
-
+	if page < 1 || page > 500 {
+		return result, fmt.Errorf("TouchGal 页码超出范围")
+	}
+	conditions, _ := json.Marshal([]map[string]string{{"type": "keyword", "mode": "include", "name": q}})
 	body := map[string]any{
-		"queryString": string(conds),
-		"limit":       limit,
-		"page":        1,
-		"searchOption": map[string]bool{
-			"searchInIntroduction": false,
-			"searchInAlias":        true,
-			"searchInTag":          false,
-		},
-		"selectedType":     "all",
-		"selectedLanguage": "all",
-		"selectedPlatform": "all",
-		"sortField":        "resource_update_time",
-		"sortOrder":        "desc",
-		"selectedYears":    []string{"all"},
-		"selectedMonths":   []string{"all"},
+		"queryString": string(conditions), "limit": limit, "page": page,
+		"searchOption": map[string]bool{"searchInIntroduction": false, "searchInAlias": true, "searchInTag": false},
+		"selectedType": "all", "selectedLanguage": "all", "selectedPlatform": "all",
+		"sortField": "resource_update_time", "sortOrder": "desc", "selectedYears": []string{"all"}, "selectedMonths": []string{"all"}, "minRatingCount": 0,
 	}
-
 	var payload struct {
 		Galgames []struct {
 			ID            int      `json:"id"`
@@ -135,42 +128,42 @@ func (s *TouchGalService) Search(query string, limit int) ([]TouchGalHit, error)
 		} `json:"galgames"`
 		Total int `json:"total"`
 	}
-	if err := s.postJSON("api/search/", body, &payload); err != nil {
-		return nil, err
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return result, err
 	}
-
-	base := s.baseURL()
-	hits := make([]TouchGalHit, 0, len(payload.Galgames))
+	if err = s.do("api/search", http.MethodPost, encoded, &payload, cfg); err != nil {
+		return result, err
+	}
+	if payload.Galgames == nil || payload.Total < 0 {
+		return result, fmt.Errorf("TouchGal 搜索接口结构已变化，请打开站点查看")
+	}
 	for _, item := range payload.Galgames {
-		hits = append(hits, TouchGalHit{
-			ID:       item.ID,
-			UniqueID: item.UniqueID,
-			Name:     item.Name,
-			Banner:   item.Banner,
-			Rating:   math.Round(item.AverageRating*100) / 100,
-			Language: strings.Join(item.Language, " / "),
-			Platform: strings.Join(item.Platform, " / "),
-			Type:     strings.Join(item.Type, " / "),
-			PageURL:  base + item.UniqueID,
-		})
+		if item.ID <= 0 || item.UniqueID == "" {
+			return result, fmt.Errorf("TouchGal 返回的作品编号无效")
+		}
+		result.Items = append(result.Items, TouchGalHit{ID: item.ID, UniqueID: item.UniqueID, Name: item.Name, Banner: item.Banner, Rating: math.Round(item.AverageRating*100) / 100, Type: strings.Join(item.Type, " / "), Language: strings.Join(item.Language, " / "), Platform: strings.Join(item.Platform, " / "), PageURL: cfg.TouchgalURL + url.PathEscape(item.UniqueID)})
 	}
-	return hits, nil
+	result.Total = payload.Total
+	return result, nil
 }
 
-// Resources 拉某个作品的资源列表（含网盘链接）。
 func (s *TouchGalService) Resources(patchID int) ([]TouchGalResource, error) {
+	result := []TouchGalResource{}
 	if patchID <= 0 {
-		return nil, fmt.Errorf("作品 ID 无效")
+		return result, fmt.Errorf("TouchGal 作品编号无效")
 	}
-
+	cfg := s.cfg.Get()
 	var payload []struct {
 		ID       int      `json:"id"`
 		Name     string   `json:"name"`
 		Section  string   `json:"section"`
+		UniqueID string   `json:"uniqueId"`
 		Type     []string `json:"type"`
 		Language []string `json:"language"`
-		Note     string   `json:"note"`
 		Platform []string `json:"platform"`
+		Note     string   `json:"note"`
+		Created  string   `json:"created"`
 		Links    []struct {
 			Storage  string `json:"storage"`
 			Size     string `json:"size"`
@@ -179,149 +172,174 @@ func (s *TouchGalService) Resources(patchID int) ([]TouchGalResource, error) {
 			Password string `json:"password"`
 		} `json:"links"`
 	}
-	path := "api/patch/resource?patchId=" + strconv.Itoa(patchID)
-	if err := s.getJSON(path, &payload); err != nil {
-		return nil, err
+	if err := s.do("api/patch/resource?patchId="+strconv.Itoa(patchID), http.MethodGet, nil, &payload, cfg); err != nil {
+		return result, err
 	}
-
-	out := make([]TouchGalResource, 0, len(payload))
+	if payload == nil {
+		return result, fmt.Errorf("TouchGal 资源接口结构已变化，请打开原帖查看")
+	}
 	for _, item := range payload {
-		res := TouchGalResource{
-			ID:       item.ID,
-			Name:     item.Name,
-			Section:  item.Section,
-			Type:     strings.Join(item.Type, " / "),
-			Language: strings.Join(item.Language, " / "),
-			Note:     item.Note,
-			Platform: strings.Join(item.Platform, " / "),
-			Links:    make([]TouchGalLink, 0, len(item.Links)),
+		pageURL := cfg.TouchgalURL
+		if item.UniqueID != "" {
+			pageURL += url.PathEscape(item.UniqueID) + "/resource/" + strconv.Itoa(item.ID)
 		}
+		resource := TouchGalResource{ID: item.ID, Name: item.Name, Section: item.Section, Type: strings.Join(item.Type, " / "), Language: strings.Join(item.Language, " / "), Platform: strings.Join(item.Platform, " / "), Note: item.Note, CreatedAt: item.Created, PageURL: pageURL, Links: []TouchGalLink{}}
 		for _, link := range item.Links {
-			res.Links = append(res.Links, TouchGalLink{
-				Storage:  link.Storage,
-				Size:     link.Size,
-				URL:      link.Content,
-				Code:     link.Code,
-				Password: link.Password,
-			})
+			entry := TouchGalLink{Storage: link.Storage, Size: link.Size, Code: link.Code, Password: link.Password}
+			if link.Storage == "s3" || link.Storage == "touchgal" {
+				entry.Notice = "站内托管文件，请到原帖按站点权限获取"
+			} else if shareLink(link.Content) {
+				entry.URL = strings.TrimSpace(link.Content)
+			} else {
+				entry.Notice = "此链接无法直接打开，请到原帖查看"
+			}
+			resource.Links = append(resource.Links, entry)
 		}
-		out = append(out, res)
+		result = append(result, resource)
 	}
-	return out, nil
+	return result, nil
 }
 
-func (s *TouchGalService) baseURL() string {
-	raw := strings.TrimSpace(s.cfg.Get().TouchgalURL)
-	if raw == "" {
-		raw = "https://www.touchgal.ink/"
+func shareLink(value string) bool {
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil {
+		return false
 	}
-	if !strings.HasSuffix(raw, "/") {
-		raw += "/"
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "ftp", "ftps":
+		return u.Hostname() != "" && u.User == nil
+	case "magnet", "ed2k", "thunder":
+		return true
 	}
-	return raw
+	return false
 }
 
-func (s *TouchGalService) getJSON(path string, out any) error {
-	return s.do(path, http.MethodGet, nil, out)
+func touchgalCookieHeader(cfg config.ConfigData) (string, error) {
+	values := map[string]string{}
+	order := []string{}
+	set := func(key, value string) {
+		if _, ok := values[key]; !ok {
+			order = append(order, key)
+		}
+		values[key] = value
+	}
+	raw := strings.TrimSpace(cfg.TouchgalCookie)
+	if strings.EqualFold(raw[:minInt(len(raw), 7)], "Cookie:") {
+		raw = strings.TrimSpace(raw[7:])
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", fmt.Errorf("TouchGal Cookie 不能包含换行，请仅粘贴 Cookie 内容")
+	}
+	if raw != "" && !strings.Contains(raw, "=") {
+		raw = "cf_clearance=" + raw
+	}
+	for _, part := range strings.Split(raw, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok || key == "" {
+			continue
+		}
+		decoded, _ := url.PathUnescape(key)
+		if decoded == touchgalNSFWCookie {
+			continue
+		}
+		set(key, value)
+	}
+	if token := strings.TrimSpace(cfg.TouchgalToken); token != "" {
+		if strings.ContainsAny(token, "\r\n;") {
+			return "", fmt.Errorf("TouchGal 登录令牌格式无效")
+		}
+		set("kun-galgame-patch-moe-token", token)
+	}
+	visibility := "sfw"
+	if cfg.TouchgalIncludeNSFW {
+		visibility = "all"
+	}
+	set(touchgalNSFWCookie, visibility)
+	parts := make([]string, 0, len(order))
+	for _, key := range order {
+		parts = append(parts, key+"="+values[key])
+	}
+	return strings.Join(parts, "; "), nil
 }
 
-func (s *TouchGalService) postJSON(path string, body any, out any) error {
-	raw, err := json.Marshal(body)
+func (s *TouchGalService) do(path, method string, body []byte, out any, cfg config.ConfigData) error {
+	base, err := resourceSiteOrigin(cfg.TouchgalURL, config.DefaultTouchgalURL)
 	if err != nil {
 		return err
 	}
-	return s.do(path, http.MethodPost, raw, out)
-}
-
-func (s *TouchGalService) do(path, method string, body []byte, out any) error {
-	base := s.baseURL()
-	endpoint := strings.TrimSuffix(base, "/") + "/" + strings.TrimPrefix(path, "/")
-
-	var reader io.Reader
-	if len(body) > 0 {
-		reader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequest(method, endpoint, reader)
+	cookie, err := touchgalCookieHeader(cfg)
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), touchgalTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, base+"/"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", touchgalUA)
-	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-	req.Header.Set("Referer", base)
-	// 站点前端所有请求都带这个头，少了会拿到 403。
-	req.Header.Set("x-requested-with", "kun-fetch")
+	req.Header.Set("Referer", base+"/")
+	req.Header.Set("Origin", base)
+	req.Header.Set("X-Requested-With", "kun-fetch")
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if cookie := s.cookieHeader(); cookie != "" {
+	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
-
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("连不上 %s：%v", base, err)
+		return fmt.Errorf("暂时无法连接 TouchGal，请检查网络或打开站点")
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// 挑战页经常还是 403，但也有 200 带 HTML 的情况，所以正文也要看。
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, touchgalMaxResponse+1))
 	if err != nil {
-		return err
+		return fmt.Errorf("读取 TouchGal 响应失败")
 	}
-	text := string(data)
-
-	if resp.StatusCode == http.StatusForbidden || strings.Contains(text, "Just a moment") || strings.Contains(text, "cf-chl") {
-		return fmt.Errorf("被 Cloudflare 拦下了（可能是 Cookie 过期）：打开 %s 过一次人机验证，再把浏览器里的 cookie 整段复制到「设置 → TouchGal Cookie」", base)
+	if len(data) > touchgalMaxResponse {
+		return fmt.Errorf("TouchGal 响应过大，请到原帖查看")
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("TouchGal 返回 %d：%s", resp.StatusCode, firstLine(text))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("TouchGal 请求过于频繁，请稍后重试")
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("返回的不是 JSON（站点可能改版或要求验证）：%s", firstLine(text))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("TouchGal 站点发生重定向，请在「设置 → 找资源 → TouchGal」确认站点地址")
+	}
+	text := strings.ToLower(string(data))
+	trimmed := strings.TrimSpace(text)
+	looksHTML := strings.HasPrefix(trimmed, "<!doctype html") || strings.HasPrefix(trimmed, "<html") || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html")
+	if strings.EqualFold(resp.Header.Get("Cf-Mitigated"), "challenge") || (looksHTML && (strings.Contains(text, "cf-chl") || strings.Contains(text, "just a moment"))) {
+		return fmt.Errorf("TouchGal 要求浏览器验证，当前无法在软件内读取。请使用网页搜索，或切回鲲 Galgame")
+	}
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return fmt.Errorf("TouchGal 拒绝访问（HTTP %d），请检查该站会话或到原帖查看", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("TouchGal 暂时不可用（HTTP %d）", resp.StatusCode)
+	}
+	var businessError string
+	if json.Unmarshal(data, &businessError) == nil {
+		if len([]rune(businessError)) > 300 {
+			businessError = string([]rune(businessError)[:300]) + "…"
+		}
+		return fmt.Errorf("TouchGal：%s", businessError)
+	}
+	if err = json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("TouchGal 返回的不是预期 JSON，站点可能改版或要求验证，请打开站点查看")
 	}
 	return nil
 }
 
-// cookieHeader 拼 Cookie：站点需要的那几个偏好项 + 用户填的通行证 + 可选登录令牌。
-func (s *TouchGalService) cookieHeader() string {
-	cfg := s.cfg.Get()
-	parts := []string{
-		"kun-patch-setting-store=all",
-		"kun-patch-setting-state=all",
-		"kun-patch-setting-data=all",
-		"kunNsfwEnable=all",
+// No embedded credentials or cross-site redirects for either provider.
+func resourceSiteOrigin(value, fallback string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		value = fallback
 	}
-
-	raw := strings.TrimSpace(cfg.TouchgalCookie)
-	if raw != "" {
-		if strings.Contains(raw, "=") {
-			// 用户整段粘过来的：去掉可能的 "Cookie:" 前缀和换行。
-			cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "Cookie:"))
-			cleaned = strings.Join(strings.Fields(cleaned), " ")
-			cleaned = strings.TrimSuffix(cleaned, ";")
-			parts = append(parts, cleaned)
-		} else {
-			parts = append(parts, "cf_clearance="+url.QueryEscape(raw))
-		}
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("资源站点地址无效，请填写 HTTP(S) 站点根地址")
 	}
-
-	if token := strings.TrimSpace(cfg.TouchgalToken); token != "" {
-		parts = append(parts, "kun-galgame-patch-moe-token="+url.QueryEscape(token))
-	}
-	return strings.Join(parts, "; ")
-}
-
-func firstLine(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
-		trimmed = trimmed[:idx]
-	}
-	if len(trimmed) > 160 {
-		trimmed = trimmed[:160] + "…"
-	}
-	if trimmed == "" {
-		return "（空响应）"
-	}
-	return trimmed
+	return u.Scheme + "://" + u.Host, nil
 }

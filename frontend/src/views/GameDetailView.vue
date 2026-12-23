@@ -2,7 +2,7 @@
 /**
  * 作品详情：左侧主区放补丁与简介，右侧放游玩记录和链接。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   NButton,
@@ -32,7 +32,9 @@ import {
   TrashOutline,
 } from "@vicons/ionicons5";
 import PosterImage from "../components/PosterImage.vue";
-import { api, errorText } from "../lib/api";
+import { api, errorText, onGamesChanged } from "../lib/api";
+const SaveManager = defineAsyncComponent(() => import("../components/SaveManager.vue"));
+const PlayJournal = defineAsyncComponent(() => import("../components/PlayJournal.vue"));
 import { formatPlaytime, splitList, timeAgo } from "../lib/format";
 import {
   PLAY_STATUSES,
@@ -79,12 +81,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 const game = ref<Game | null>(null);
 const patches = ref<Patch[]>([]);
 const loading = ref(true);
+const running = ref(false);
+const launching = ref(false);
 const error = ref("");
 
 const missingModal = ref(false);
 const missingFiles = ref<string[]>([]);
 
 const gameId = computed(() => Number(route.params.id));
+const stopGameEvents = onGamesChanged((id) => {
+  if (id === gameId.value) {
+    void api.games.get(id).then((next) => { if (gameId.value === id) game.value = next; }).catch(() => {});
+  }
+});
+onBeforeUnmount(stopGameEvents);
 const statusOptions = PLAY_STATUSES.map((status) => ({
   label: STATUS_META[status].label,
   value: status,
@@ -112,14 +122,15 @@ async function load(): Promise<void> {
 }
 
 async function launch(): Promise<void> {
-  if (!game.value) return;
+  if (!game.value || launching.value) return;
+  launching.value = true;
   try {
     await api.games.launch(game.value.id);
-    message.success("正在启动");
-    setTimeout(load, 600);
+    message.success("游戏已启动，正在自动计时");
+    running.value = true;
   } catch (err) {
     message.error(errorText(err));
-  }
+  } finally { launching.value = false; }
 }
 
 async function toggleFavorite(): Promise<void> {
@@ -305,11 +316,11 @@ watch(
               </div>
 
               <div class="hero__actions">
-                <n-button type="primary" size="medium" @click="launch">
+                <n-button type="primary" size="medium" :disabled="running || launching" :loading="launching" @click="launch">
                   <template #icon>
                     <n-icon :component="PlayOutline" />
                   </template>
-                  启动游戏
+                  {{ running ? '正在游玩 · 自动计时中' : '启动游戏' }}
                 </n-button>
                 <n-button :secondary="game.favorite" @click="toggleFavorite">
                   <template #icon>
@@ -341,6 +352,8 @@ watch(
         <!-- 主体 -->
         <div class="cols">
           <div class="col-main">
+            <PlayJournal :key="`play-${game.id}`" :game-id="game.id" @running="running = $event" />
+            <SaveManager :key="`save-${game.id}`" :game-id="game.id" :running="running" />
             <!-- 补丁 -->
             <section class="panel">
               <div class="panel__head">

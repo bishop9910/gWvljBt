@@ -85,8 +85,8 @@ type extMark struct {
 // 顺序即优先级：同一个目录里命中多个引擎时，取权重最高的那个作为显示用的引擎。
 var extMarks = []extMark{
 	{".xp3", "KiriKiri", 44},
-	{".tjs", "KiriKiri", 20},
-	{".ks", "KiriKiri", 16},
+	{".tjs", "KiriKiri", 24},
+	{".ks", "KiriKiri", 22},
 	{".ypf", "YU-RIS", 44},
 	{".ybn", "YU-RIS", 14},
 	{".cpz", "CMVS", 44},
@@ -97,11 +97,21 @@ var extMarks = []extMark{
 	{".g01", "RealLive", 40},
 	{".rpa", "Ren'Py", 44},
 	{".rpy", "Ren'Py", 24},
+	{".rpyc", "Ren'Py", 22},
 	{".nsa", "NScripter", 40},
 	{".ns2", "NScripter", 38},
 	{".nsc", "NScripter", 24},
 	{".arc", "NScripter", 22},
-	{".pak", "Majiro", 38},
+	{".sar", "NScripter", 36},
+	{".pak", "Majiro", 14},
+	{".mjo", "Majiro", 34},
+	{".cst", "Artemis", 36},
+	{".wolf", "Wolf RPG", 34},
+	{".rgssad", "RPG Maker", 30},
+	{".rgss2a", "RPG Maker", 30},
+	{".rgss3a", "RPG Maker", 30},
+	{".rpgmvp", "RPG Maker", 26},
+	{".rvdata2", "RPG Maker", 26},
 	{".dat", "", 0}, // .dat 太常见，不算证据
 	{".bin", "", 0},
 }
@@ -116,13 +126,38 @@ var fileMarks = []struct {
 	{"unityplayer.dll", "Unity", 30},
 	{"startup.tjs", "KiriKiri", 36},
 	{"nscript.dat", "NScripter", 40},
+	{"krkr.exe", "KiriKiri", 46}, {"krkrz.exe", "KiriKiri", 46},
+	{"tvpwin32.exe", "KiriKiri", 46}, {"tvpwin32.dll", "KiriKiri", 36}, {"kirikiri.dll", "KiriKiri", 36},
+	{"yuris.exe", "YU-RIS", 46}, {"yuris.dll", "YU-RIS", 36},
+	{"bgi.exe", "BGI", 46}, {"bgisys.dll", "BGI", 36},
+	{"catsystem2.exe", "CatSystem2", 46}, {"cs2.exe", "CatSystem2", 44},
+	{"cmvs.exe", "CMVS", 46}, {"cmvs32.exe", "CMVS", 46},
+	{"siglusengine.exe", "Siglus", 46}, {"siglusengine.dll", "Siglus", 36},
+	{"onscripter.exe", "ONScripter", 46}, {"onscripter-utf8.exe", "ONScripter", 46}, {"nscript.exe", "NScripter", 44},
+	{"rlvm.exe", "RealLive", 46}, {"reallive.exe", "RealLive", 44},
+	{"artemisengine.exe", "Artemis", 46}, {"majiro.exe", "Majiro", 46},
+	{"tyrano.js", "TyranoScript", 30}, {"rpg_core.js", "RPG Maker", 24}, {"rpg_managers.js", "RPG Maker", 24},
+}
+
+var engineDirMarks = map[string]struct {
+	Engine string
+	Weight int
+}{
+	"tyrano": {"TyranoScript", 30},
 }
 
 // mediaDirNames 是"游戏里有、普通软件里少见"的结构证据。
 var mediaDirNames = map[string]bool{
 	"voice": true, "bgm": true, "se": true, "movie": true, "system": true,
-	"scenario": true, "script": true, "image": true, "graph": true, "sound": true,
-	"savedata": true, "save": true, "data": true, "xp3": true,
+	"scenario": true, "script": true, "story": true, "dialogue": true, "text": true,
+	"image": true, "graph": true, "sound": true,
+}
+
+// vnStructureNames are deliberately narrower than mediaDirNames. UnityPlayer.dll
+// and data.win occur in many games, so a weak engine marker must have at least one
+// of these story/script directories before it can become a scan candidate.
+var vnStructureNames = map[string]bool{
+	"scenario": true, "script": true, "story": true, "dialogue": true, "text": true,
 }
 
 // contentDirNames 是"游戏内部的资源/脚本目录"，它们永远不能算作一个游戏本体。
@@ -251,8 +286,11 @@ type shallowInfo struct {
 	engineCount int    // 命中多少个特征文件
 	engineNear  bool   // 根目录这一层就命中了
 	mediaDirs   int
+	vnDirs      int
 	files       int
 	hasIni      bool
+	weakExe     string // 被过滤掉的 launcher/setup；只有强指纹且没有别的 exe 才会启用
+	weakExeSize int64
 }
 
 // scanShallow 用一次深度受限的遍历，把"判断是不是游戏"需要的证据收齐。
@@ -269,8 +307,21 @@ func scanShallow(dir string) shallowInfo {
 		depth := strings.Count(rel, string(os.PathSeparator)) + 1
 
 		if entry.IsDir() {
-			if mediaDirNames[strings.ToLower(entry.Name())] {
+			name := strings.ToLower(entry.Name())
+			if mediaDirNames[name] {
 				info.mediaDirs++
+			}
+			if vnStructureNames[name] {
+				info.vnDirs++
+			}
+			if mark, ok := engineDirMarks[name]; ok {
+				info.engineCount++
+				if mark.Weight > info.engineMax {
+					info.engineMax, info.engine = mark.Weight, mark.Engine
+				}
+				if depth <= markSearchDepth {
+					info.engineNear = true
+				}
 			}
 			if depth >= markSearchDepth {
 				return fs.SkipDir
@@ -295,6 +346,28 @@ func scanShallow(dir string) shallowInfo {
 			} else if depth <= nestedExeDepth && (size > info.nestedSize || info.nestedExe == "") {
 				info.nestedExe, info.nestedSize = path, size
 			}
+			// Named engine executables (krkrz.exe, SiglusEngine.exe, ...)
+			// are themselves fingerprints; the old code returned before checking
+			// markOf, which made those signatures inert.
+			if weight, engine := markOf(lower); engine != "" && weight > 0 {
+				info.engineCount++
+				if weight > info.engineMax {
+					info.engineMax, info.engine = weight, engine
+				}
+				if depth <= markSearchDepth {
+					info.engineNear = true
+				}
+			}
+			return nil
+		}
+		if ext == ".exe" && depth <= nestedExeDepth {
+			size := int64(0)
+			if fi, infoErr := entry.Info(); infoErr == nil {
+				size = fi.Size()
+			}
+			if size > info.weakExeSize || info.weakExe == "" {
+				info.weakExe, info.weakExeSize = path, size
+			}
 			return nil
 		}
 		if depth == 1 && ext == ".ini" {
@@ -310,7 +383,7 @@ func scanShallow(dir string) shallowInfo {
 			info.engineMax = weight
 			info.engine = engine
 		}
-		if depth == 1 {
+		if depth <= markSearchDepth {
 			info.engineNear = true
 		}
 		return nil
@@ -347,11 +420,17 @@ func evaluateDir(dir string, known map[string]uint) (ScanCandidate, bool) {
 	exe := info.exe
 	penalty := 0
 	if exe == "" {
-		if info.nestedExe == "" || !info.engineNear {
+		if info.nestedExe != "" && info.engineNear {
+			exe = info.nestedExe
+			penalty = nestedExePenalty
+		} else if info.weakExe != "" && info.engine != "" && !weakEngine(info.engine) {
+			// Some Japanese releases call their only executable launcher/setup.
+			// Accept that file only alongside a strong engine marker; never use this
+			// fallback for generic Unity/GameMaker executables.
+			exe = info.weakExe
+		} else {
 			return ScanCandidate{}, false
 		}
-		exe = info.nestedExe
-		penalty = nestedExePenalty
 	}
 
 	candidate := ScanCandidate{
@@ -386,6 +465,9 @@ func evaluateDir(dir string, known map[string]uint) (ScanCandidate, bool) {
 	if info.engine == "" && info.mediaDirs < 2 {
 		return ScanCandidate{}, false
 	}
+	if weakEngine(info.engine) && info.vnDirs == 0 {
+		return ScanCandidate{}, false
+	}
 	if score < acceptScore {
 		return ScanCandidate{}, false
 	}
@@ -396,6 +478,15 @@ func evaluateDir(dir string, known map[string]uint) (ScanCandidate, bool) {
 		candidate.MatchedID = known[NormalizePath(dir)]
 	}
 	return candidate, true
+}
+
+func weakEngine(engine string) bool {
+	switch engine {
+	case "Unity", "GameMaker", "RPG Maker", "Wolf RPG":
+		return true
+	default:
+		return false
+	}
 }
 
 func isInstallerExe(lowerName string) bool {

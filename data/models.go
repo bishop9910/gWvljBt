@@ -68,7 +68,7 @@ type Game struct {
 	Tags        string `gorm:"type:text" json:"tags"`   // 逗号分隔
 	Genres      string `gorm:"type:text" json:"genres"` // 逗号分隔
 
-	Rating     float64 `json:"rating"`     // 个人评分 0-10
+	Rating     float64 `json:"rating"` // 个人评分 0-10
 	PlayStatus string  `gorm:"size:32;index" json:"playStatus"`
 	Playtime   int     `json:"playtime"` // 累计游玩分钟数
 	Favorite   bool    `gorm:"index" json:"favorite"`
@@ -84,9 +84,44 @@ type Game struct {
 
 	Notes        string     `gorm:"type:text" json:"notes"`
 	LastPlayedAt *time.Time `json:"lastPlayedAt"`
+	ResumeNote   string     `gorm:"type:text" json:"resumeNote"`
 
 	// Patches 不对应数据库列，由服务层按需填充，避免每次列表查询都 N+1。
 	Patches []Patch `gorm:"-" json:"patches"`
+}
+
+// SaveLocation 只保存玩家明确确认的目录，候选位置不自动加入。
+type SaveLocation struct {
+	ID     uint   `gorm:"primaryKey" json:"id"`
+	GameID uint   `gorm:"index;not null" json:"gameId"`
+	Path   string `gorm:"size:2048" json:"path"`
+}
+
+type SaveBackup struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	GameID      uint      `gorm:"index;not null" json:"gameId"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Label       string    `json:"label"`
+	Automatic   bool      `json:"automatic"`
+	Pinned      bool      `json:"pinned"`
+	Size        int64     `json:"size"`
+	FileCount   int       `json:"fileCount"`
+	Fingerprint string    `json:"-"`
+	Archive     string    `json:"-"`
+	Manifest    string    `gorm:"type:text" json:"-"`
+}
+
+type PlaySession struct {
+	ID              uint       `gorm:"primaryKey" json:"id"`
+	GameID          uint       `gorm:"index;not null" json:"gameId"`
+	StartedAt       time.Time  `json:"startedAt"`
+	LastSeenAt      time.Time  `json:"lastSeenAt"`
+	EndedAt         *time.Time `json:"endedAt"`
+	Seconds         int64      `json:"seconds"`
+	CreditedMinutes int        `json:"-"`
+	Status          string     `gorm:"index" json:"status"` // running | completed | interrupted
+	Note            string     `json:"note"`
+	BackupError     string     `json:"backupError"`
 }
 
 // Patch 记录"这个游戏上装过的一个补丁"，以及它究竟改了哪些文件。
@@ -100,13 +135,13 @@ type Patch struct {
 
 	GameID uint `gorm:"index;not null" json:"gameId"`
 
-	Name      string     `gorm:"size:256" json:"name"`
-	Kind      string     `gorm:"size:32;index" json:"kind"`
-	Version   string     `gorm:"size:64" json:"version"`
-	Source    string     `gorm:"size:256" json:"source"`    // 来源备注，例如 "2dfan 汉化组"
-	SourceURL string     `gorm:"size:1024" json:"sourceUrl"` // 下载页链接，仅做记录
-	Note      string     `gorm:"type:text" json:"note"`
-	Installed bool       `json:"installed"`
+	Name        string     `gorm:"size:256" json:"name"`
+	Kind        string     `gorm:"size:32;index" json:"kind"`
+	Version     string     `gorm:"size:64" json:"version"`
+	Source      string     `gorm:"size:256" json:"source"`     // 来源备注，例如 "2dfan 汉化组"
+	SourceURL   string     `gorm:"size:1024" json:"sourceUrl"` // 下载页链接，仅做记录
+	Note        string     `gorm:"type:text" json:"note"`
+	Installed   bool       `json:"installed"`
 	InstalledAt *time.Time `json:"installedAt"`
 
 	// Files 不对应列，读取时单独查。
@@ -128,8 +163,8 @@ type PatchFile struct {
 // 只存 size + mtime：对判断补丁是否覆盖某个文件足够，而且比对整份 sha256
 // 快几个数量级（galgame 目录动辄上万个文件）。
 type Snapshot struct {
-	ID     uint   `gorm:"primaryKey" json:"id"`
-	GameID uint   `gorm:"uniqueIndex:idx_snap_path;not null" json:"gameId"`
+	ID      uint   `gorm:"primaryKey" json:"id"`
+	GameID  uint   `gorm:"uniqueIndex:idx_snap_path;not null" json:"gameId"`
 	RelPath string `gorm:"uniqueIndex:idx_snap_path;size:1024" json:"relPath"`
 	Size    int64  `json:"size"`
 	ModTime int64  `json:"modTime"` // UnixNano

@@ -52,7 +52,7 @@ func Open(path string) (*Store, error) {
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 
-	if err := db.AutoMigrate(&Game{}, &Patch{}, &PatchFile{}, &Snapshot{}); err != nil {
+	if err := db.AutoMigrate(&Game{}, &Patch{}, &PatchFile{}, &Snapshot{}, &SaveLocation{}, &SaveBackup{}, &PlaySession{}); err != nil {
 		return nil, fmt.Errorf("迁移数据库结构失败: %w", err)
 	}
 

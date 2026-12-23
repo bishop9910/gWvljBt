@@ -14,12 +14,16 @@ import (
 	"gWvljBt/data"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 // Wails 用 Go 的 embed 把前端产物打进二进制。
 //
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed build/appicon.png
+var appIcon []byte
 
 // mediaPort 是"开发模式图床"监听的端口。
 //
@@ -34,6 +38,8 @@ func init() {
 	application.RegisterEvent[config.ConfigData]("config:changed")
 	application.RegisterEvent[int64]("game:changed")
 	application.RegisterEvent[int64]("patch:changed")
+	application.RegisterEvent[int64]("play:changed")
+	application.RegisterEvent[int64]("save:changed")
 }
 
 func main() {
@@ -66,17 +72,44 @@ func main() {
 	// 给扫出来的目录补标题/封面，所以两个都先单独建实例。
 	gameService := NewGameService(store, media)
 	metaService := NewMetaService(cfg)
+	configService := NewConfigService(cfg, media)
+	saveService := NewSaveService(store, filepath.Join(cfg.Dir(), "backups"))
+	playService := NewPlayService(store, saveService)
+	gameService.play = playService
+	saveService.play = playService
 
+	var window *application.WebviewWindow
+	var tray *windowsTray
 	app := application.New(application.Options{
 		Name:        "gWvljBt",
 		Description: "Galgame / 视觉小说库管理器 --by bishop9910",
+		Icon:        appIcon,
+		OnShutdown: func() {
+			playService.close()
+			if tray != nil {
+				application.InvokeSync(tray.destroy)
+			}
+		},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.bishop9910.gWvljBt",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				if window != nil {
+					window.Show()
+					window.UnMinimise()
+					window.Focus()
+				}
+			},
+		},
 		Services: []application.Service{
-			application.NewService(NewConfigService(cfg, media)),
+			application.NewService(configService),
 			application.NewService(gameService),
 			application.NewService(NewPatchService(store)),
 			application.NewService(metaService),
 			application.NewService(NewScanService(gameService, metaService)),
 			application.NewService(NewTouchGalService(cfg)),
+			application.NewService(NewKungalService(cfg)),
+			application.NewService(saveService),
+			application.NewService(playService),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
@@ -92,7 +125,11 @@ func main() {
 		},
 	})
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	// The single-instance lock must be acquired before recovering interrupted rows.
+	if err := playService.recoverSessions(); err != nil {
+		log.Fatalf("恢复游玩记录失败: %v", err)
+	}
+	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     "gWvljBt",
 		Width:     1320,
 		Height:    840,
@@ -106,6 +143,43 @@ func main() {
 		// 和前端默认底色（墨 #14161a）对齐，避免启动瞬间白闪。
 		BackgroundColour: application.NewRGB(20, 22, 26),
 		URL:              "/",
+	})
+
+	showWindow := func() { window.Show(); window.UnMinimise(); window.Focus() }
+	quit := func() {
+		playService.mu.Lock()
+		running := len(playService.active) > 0
+		playService.mu.Unlock()
+		if !running {
+			app.Quit()
+			return
+		}
+		dialog := app.Dialog.Question().SetTitle("退出管理器？").SetMessage("是否退出管理器？游戏会继续运行，但计时将停止，本次自动备份也不会执行。关闭主窗口可以继续在后台记录。")
+		dialog.AddButton("退出管理器").OnClick(func() { app.Quit() })
+		dialog.AddButton("留在后台").SetAsCancel().SetAsDefault()
+		dialog.Show()
+	}
+	configService.quit = quit
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		application.InvokeSync(func() {
+			var err error
+			tray, err = newWindowsTray(appIcon, showWindow, func() { _ = openInExplorer(cfg.Dir()) }, quit)
+			if err != nil {
+				log.Printf("托盘初始化：%v", err)
+			}
+		})
+	})
+	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		event.Cancel()
+		if tray != nil && tray.available.Load() {
+			window.Hide()
+			tray.notify("gWvljBt 已进入系统托盘", "窗口已隐藏，程序仍在后台运行。点击托盘图标可重新打开。")
+			return
+		}
+		dialog := app.Dialog.Question().SetTitle("系统托盘暂不可用").SetMessage("是否最小化到任务栏继续运行？通知区域恢复后会自动重试创建托盘。也可以返回窗口，使用侧栏的退出按钮关闭管理器。")
+		dialog.AddButton("最小化到任务栏").SetAsDefault().OnClick(func() { window.Minimise() })
+		dialog.AddButton("返回窗口").SetAsCancel()
+		dialog.Show()
 	})
 
 	if err := app.Run(); err != nil {

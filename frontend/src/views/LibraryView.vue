@@ -15,6 +15,7 @@ import {
   RefreshOutline,
 } from "@vicons/ionicons5";
 import GameCard from "../components/GameCard.vue";
+import ContinuePlaying from "../components/ContinuePlaying.vue";
 import { api, errorText } from "../lib/api";
 import {
   PLAY_STATUSES,
@@ -107,6 +108,7 @@ const filtering = computed(() => activeFilterCount.value > 0 || !!libraryStore.f
 
 <template>
   <div class="library gv-scroll">
+    <ContinuePlaying />
     <div class="filters">
       <div class="filters__status">
         <button

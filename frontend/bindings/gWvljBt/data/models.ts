@@ -117,6 +117,7 @@ export interface Game {
     "source": string;
     "notes": string;
     "lastPlayedAt": string | null;
+    "resumeNote": string;
 
     /**
      * Patches 不对应数据库列，由服务层按需填充，避免每次列表查询都 N+1。
@@ -176,6 +177,42 @@ export interface PatchFile {
      */
     "op": string;
     "isDir": boolean;
+}
+
+export interface PlaySession {
+    "id": number;
+    "gameId": number;
+    "startedAt": string;
+    "lastSeenAt": string;
+    "endedAt": string | null;
+    "seconds": number;
+
+    /**
+     * running | completed | interrupted
+     */
+    "status": string;
+    "note": string;
+    "backupError": string;
+}
+
+export interface SaveBackup {
+    "id": number;
+    "gameId": number;
+    "createdAt": string;
+    "label": string;
+    "automatic": boolean;
+    "pinned": boolean;
+    "size": number;
+    "fileCount": number;
+}
+
+/**
+ * SaveLocation 只保存玩家明确确认的目录，候选位置不自动加入。
+ */
+export interface SaveLocation {
+    "id": number;
+    "gameId": number;
+    "path": string;
 }
 
 /**

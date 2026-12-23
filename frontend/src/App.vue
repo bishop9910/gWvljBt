@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import {
   NConfigProvider,
   NDialogProvider,
@@ -14,6 +14,10 @@ import MainWindow from "./MainWindow.vue";
 import { buildOverrides, isDark } from "./lib/theme";
 import { configStore, initConfig } from "./state/config";
 import { initLibrary } from "./state/library";
+import { initPlaying } from "./state/play";
+
+let stopPlaying: (() => void) | undefined;
+onUnmounted(() => stopPlaying?.());
 
 const theme = computed(() => (isDark(configStore.data) ? darkTheme : lightTheme));
 const overrides = computed(() => buildOverrides(configStore.data));
@@ -34,6 +38,7 @@ const veilStyle = computed(() => {
 });
 
 onMounted(async () => {
+  stopPlaying = initPlaying();
   await initConfig();
   await initLibrary();
 });

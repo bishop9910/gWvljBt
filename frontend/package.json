@@ -4,6 +4,7 @@
   "version": "0.0.4",
   "type": "module",
   "scripts": {
+    "test:resources": "node --test tests/resource-sources.test.cjs",
     "dev": "vite",
     "build:dev": "vue-tsc && vite build --minify false --mode development",
     "build": "vue-tsc && vite build --mode production",

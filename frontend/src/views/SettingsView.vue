@@ -14,6 +14,7 @@ import {
 import { api, errorText } from "../lib/api";
 import { ACCENTS, POSTER_ASPECTS, PRESETS, accentOf } from "../lib/theme";
 import { configStore, patchConfig, resetConfig } from "../state/config";
+import ResourceSourceSettings from "../components/ResourceSourceSettings.vue";
 
 const message = useMessage();
 const dataDir = ref("");
@@ -62,21 +63,6 @@ async function clearWallpaper(): Promise<void> {
     await api.config.clearWallpaper();
   } catch (err) {
     message.error(errorText(err));
-  }
-}
-
-const touchgalPinging = ref(false);
-
-/** TouchGal 的 Cookie 会过期，所以留一个显式的探测按钮。 */
-async function pingTouchgal(): Promise<void> {
-  touchgalPinging.value = true;
-  try {
-    const result = await api.touchgal.ping();
-    message.success(result || "连接正常");
-  } catch (err) {
-    message.error(errorText(err));
-  } finally {
-    touchgalPinging.value = false;
   }
 }
 
@@ -360,46 +346,12 @@ onMounted(async () => {
         本工具不抓取、也不提供补丁文件，只记录「哪个补丁动了哪些文件」，方便以后一键清理。
       </p>
 
-      <div class="field field--stack">
-        <span class="field__label">TouchGal</span>
-        <div class="field__body">
-          <div class="field__body--inline">
-            <n-input
-              :value="cfg.touchgalUrl"
-              placeholder="https://www.touchgal.ink/"
-              style="max-width: 300px"
-              @update:value="(value: string) => patchConfig('touchgalUrl', value)"
-            />
-            <n-button size="small" :loading="touchgalPinging" @click="pingTouchgal">
-              测试连接
-            </n-button>
-            <n-button size="small" text @click="api.games.openUrl(cfg.touchgalUrl || 'https://www.touchgal.ink/')">
-              打开站点
-            </n-button>
-          </div>
-          <n-input
-            :value="cfg.touchgalCookie"
-            type="textarea"
-            :rows="3"
-            placeholder="把浏览器里的整段 Cookie 粘进来（至少要有 cf_clearance）"
-            @update:value="(value: string) => patchConfig('touchgalCookie', value)"
-          />
-          <n-input
-            :value="cfg.touchgalToken"
-            type="password"
-            show-password-on="click"
-            placeholder="登录令牌 kun-galgame-patch-moe-token（可选，不登录留空）"
-            style="max-width: 360px"
-            @update:value="(value: string) => patchConfig('touchgalToken', value)"
-          />
-          <p class="note">
-            整个站点在 Cloudflare 后面，普通请求只会拿到验证页。做法是：在浏览器打开
-            TouchGal 并通过人机验证 → 开发者工具 Application → Cookies 里复制
-            <code>cf_clearance</code>（或整段 Cookie）粘到上面。这个值通常几十分钟到几天
-            就会失效，过期后「测试连接」会直接告诉你。
-          </p>
-        </div>
-      </div>
+    </section>
+
+    <section class="block" aria-label="找资源设置">
+      <div class="block__head"><h2 class="block__title">找资源</h2><p class="block__note">两站独立保存配置与内容偏好</p></div>
+      <ResourceSourceSettings source="kungal" />
+      <ResourceSourceSettings source="touchgal" />
     </section>
 
     <!-- 数据 -->

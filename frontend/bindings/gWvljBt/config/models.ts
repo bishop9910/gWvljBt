@@ -89,4 +89,7 @@ export interface ConfigData {
      * TouchgalToken 是登录令牌（kun-galgame-patch-moe-token），不登录留空即可。
      */
     "touchgalToken": string;
+    "touchgalIncludeNsfw": boolean;
+    "kungalUrl": string;
+    "kungalIncludeNsfw": boolean;
 }
